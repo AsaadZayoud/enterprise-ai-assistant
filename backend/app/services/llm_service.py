@@ -4,13 +4,13 @@ from backend.app.core.config import settings
 from backend.app.prompts.prompt_manager import load_prompt
 from langfuse import get_client, observe
 import os
-
+from google.genai import types
 load_dotenv()
 
 _client = None
 
 # Stable production model
-DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 
 
 def get_llm_client():
@@ -19,7 +19,18 @@ def get_llm_client():
     """
     global _client
     if _client is None:
-        _client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        _client = genai.Client(
+            api_key=settings.GEMINI_API_KEY,
+            http_options=types.HttpOptions(
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(
+                    attempts=5,
+                    initial_delay=1.0,
+                    max_delay=30.0,
+                    http_status_codes=[408, 429, 500, 502, 503, 504],
+                ),
+            ),
+        )
     return _client
 
 
@@ -47,6 +58,10 @@ def rewrite_query_with_history(query: str, history: list[dict]) -> str:
     response = client.models.generate_content(
         model=DEFAULT_MODEL,
         contents=prompt,
+        config=types.GenerateContentConfig(
+        thinking_config=types.ThinkingConfig(thinking_budget=0),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
     )
     return response.text.strip()
 
@@ -84,6 +99,10 @@ def generate_answer_with_history_and_citations(query: str, retrieved_chunks: lis
     response = client.models.generate_content(
         model=DEFAULT_MODEL,
         contents=prompt,
+                config=types.GenerateContentConfig(
+        thinking_config=types.ThinkingConfig(thinking_budget=0),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
     )
     answer = response.text if response.text else ""
     

@@ -1,7 +1,8 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, patch, MagicMock
+from google import genai
 from backend.app.routers.rag import router
 
 # 1. Setup the FastAPI app and attach the RAG router
@@ -75,13 +76,15 @@ def test_search_relevant_chunks_success(mock_generate_embeddings, mock_search_do
 # ------------------------------------------------------------------
 @patch("backend.app.routers.rag.generate_answer_with_history_and_citations")
 @patch("backend.app.routers.rag.rerank_documents")
-@patch("backend.app.routers.rag.search_documents")
+@patch("backend.app.routers.rag.HybridRetrievalService")
+@patch("backend.app.routers.rag.get_all_stored_chunks")
 @patch("backend.app.routers.rag.generate_embeddings")
 @patch("backend.app.routers.rag.rewrite_query_with_history")
 def test_chat_with_documents_success(
     mock_rewrite,
     mock_embed,
-    mock_search,
+    mock_get_chunks,
+    mock_hybrid_service,
     mock_rerank,
     mock_generate
 ):
@@ -91,10 +94,14 @@ def test_chat_with_documents_success(
     # Arrange
     mock_rewrite.return_value = "What is Enterprise RAG architecture?"
     mock_embed.return_value = [[0.15, 0.25, 0.35]]
-    mock_search.return_value = {
-        "documents": [["Doc content A", "Doc content B"]],
-        "metadatas": [[{"filename": "arch.pdf", "category": "tech"}, {"filename": "overview.pdf", "category": "tech"}]]
-    }
+    corpus = [
+        {"id": "chunk-a", "text": "Doc content A", "metadata": {"filename": "arch.pdf", "category": "tech"}},
+        {"id": "chunk-b", "text": "Doc content B", "metadata": {"filename": "overview.pdf", "category": "tech"}},
+    ]
+    mock_get_chunks.return_value = corpus
+    mock_hybrid_service.return_value.search = AsyncMock(return_value=[
+        {"text": "Doc content A", "metadata": {"filename": "arch.pdf", "category": "tech"}}
+    ])
     mock_rerank.return_value = [
         {"document": "Doc content A", "metadata": {"filename": "arch.pdf", "category": "tech"}}
     ]
@@ -119,29 +126,33 @@ def test_chat_with_documents_success(
     assert data["answer"] == "Enterprise RAG combines retrieval with LLM generation."
     assert len(data["sources"]) == 1
     assert data["sources"][0]["filename"] == "arch.pdf"
+    assert data["sources"][0]["content"] == "Doc content A"
 
-    # Verify metadata filter formatting ($and operator)
-    mock_search.assert_called_once()
-    _, kwargs = mock_search.call_args
-    assert kwargs["where_filter"] == {
-        "$and": [{"filename": "arch.pdf"}, {"category": "tech"}]
-    }
+    mock_hybrid_service.return_value.search.assert_awaited_once_with(
+        query="What is Enterprise RAG architecture?",
+        all_documents_corpus=corpus,
+        top_k=5,
+    )
 
 
 # ------------------------------------------------------------------
 # Test 4: POST /rag/chat - No Documents Found Fallback
 # ------------------------------------------------------------------
-@patch("backend.app.routers.rag.search_documents")
+@patch("backend.app.routers.rag.HybridRetrievalService")
+@patch("backend.app.routers.rag.get_all_stored_chunks")
 @patch("backend.app.routers.rag.generate_embeddings")
 @patch("backend.app.routers.rag.rewrite_query_with_history")
-def test_chat_with_documents_no_docs_found(mock_rewrite, mock_embed, mock_search):
+def test_chat_with_documents_no_docs_found(
+    mock_rewrite, mock_embed, mock_get_chunks, mock_hybrid_service
+):
     """
     Test chat response when no matching documents exist in the database.
     """
     # Arrange
     mock_rewrite.return_value = "Unrelated question"
     mock_embed.return_value = [[0.0, 0.0, 0.0]]
-    mock_search.return_value = {"documents": [[]], "metadatas": [[]]}  # Empty database results
+    mock_get_chunks.return_value = []
+    mock_hybrid_service.return_value.search = AsyncMock(return_value=[])
 
     payload = {"query": "Unrelated question"}
 
@@ -171,3 +182,17 @@ def test_chat_with_documents_missing_query():
     # Assert
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "query"]
+
+
+@patch("backend.app.routers.rag.rewrite_query_with_history")
+def test_chat_returns_provider_status_code(mock_rewrite):
+    """Expose upstream Gemini failures as provider errors, not generic server errors."""
+    mock_rewrite.side_effect = genai.errors.APIError(
+        503,
+        {"error": {"code": 503, "message": "Model temporarily unavailable"}},
+    )
+
+    response = client.post("/rag/chat", json={"query": "What is RAG?"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "LLM provider request failed: Model temporarily unavailable"

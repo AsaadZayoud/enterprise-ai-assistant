@@ -1,7 +1,8 @@
 # backend/app/routers/rag.py
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from backend.app.services.guardrails_service import GuardrailsService
+from backend.app.services.hybrid_retrieval import HybridRetrievalService
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from backend.app.services.eval_service import evaluate_rag_trace_background
 from pydantic import BaseModel
@@ -10,13 +11,40 @@ from backend.app.services.embedding_service import generate_embeddings
 from backend.app.services.reranker_service import rerank_documents
 from backend.app.services.vector_db import add_documents_to_db, search_documents
 from backend.app.services.llm_service import generate_answer_with_history_and_citations, rewrite_query_with_history
+from backend.app.services.vector_db import collection, search_documents
 from google import genai
 from langfuse import get_client, observe
 
 router = APIRouter(prefix="/rag", tags=["RAG & Search"])
 logger = get_logger(__name__)
 
+class SearchRequest(BaseModel):
+    query: str
+    top_k: Optional[int] = 5
 
+class SearchResponse(BaseModel):
+    query: str
+    results: List[Dict[str, Any]]
+
+def get_all_stored_chunks() -> List[Dict[str, Any]]:
+    try:
+        data = collection.get(include=["documents", "metadatas"])
+        ids = data.get("ids", [])
+        documents = data.get("documents", [])
+        metadatas = data.get("metadatas", [])
+
+        corpus = []
+        for i in range(len(ids)):
+            corpus.load if hasattr(corpus, 'load') else None # Safe guard
+            corpus.append({
+                "id": ids[i],
+                "text": documents[i],
+                "metadata": metadatas[i] if metadatas and i < len(metadatas) else {}
+            })
+        return corpus
+    except Exception as e:    
+        logger.error("failed_to_retrieve_chunks", error=str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error retrieving stored chunks: {str(e)}")
 
 
 
@@ -173,18 +201,21 @@ async def chat_with_documents(request: ChatQueryRequest,
         elif not where_filter:
             where_filter = None
 
-        # 6. Vector Search
-        results = search_documents(
-            query_embedding=query_embedding, 
-            n_results=request.n_results,
-            where_filter=where_filter
+        # 6. Hybrid Retrieval (Vector + BM25 Keyword Search via RRF)
+        corpus = get_all_stored_chunks() # Fetches stored chunks for BM25
+        
+        hybrid_service = HybridRetrievalService(k_rrf=60)
+        hybrid_results = await hybrid_service.search(
+            query=standalone_query,
+            all_documents_corpus=corpus,
+            top_k=request.n_results
         )
 
         trace_id = get_client().get_current_trace_id()
-         
-        if not results["documents"] or not results["documents"][0]:
-            logger.warning("no_documents_found", standalone_query=standalone_query)
 
+        if not hybrid_results:
+            logger.warning("no_documents_found",standalone_query=standalone_query)
+        
             get_client().score_current_trace(
                 name="no-documents-found",
                 value=0.0,
@@ -199,12 +230,12 @@ async def chat_with_documents(request: ChatQueryRequest,
                 "sources": [],
             }
 
+        # Convert results to the format expected by rerank_documents
         raw_chunks = [
-            {"document": doc, "metadata": meta}
-            for doc, meta in zip(results["documents"][0], results["metadatas"][0])
+            {"document": doc.get("text", doc.get("document", "")), "metadata": doc.get("metadata", {})}
+            for doc in hybrid_results
         ]
-
-        logger.info("vector_search_completed", retrieved_chunks_count=len(raw_chunks))
+        logger.info("hybrid_retrieval_completed", retrieved_chunks_count=len(raw_chunks))
 
         # 7. Reranking
         reranked_chunks = rerank_documents(query=standalone_query, retrieved_chunks=raw_chunks, top_n=3)
@@ -224,7 +255,10 @@ async def chat_with_documents(request: ChatQueryRequest,
             "query": safe_query,
             "standalone_query": standalone_query,
             "answer": answer,
-            "sources": [item["metadata"] for item in reranked_chunks],
+            "sources": [
+                {**item["metadata"], "content": item["document"]}
+                for item in reranked_chunks
+            ],
         }
         
         background_tasks.add_task(
@@ -239,6 +273,13 @@ async def chat_with_documents(request: ChatQueryRequest,
 
     except HTTPException:
         raise
+    except genai.errors.APIError as e:
+        logger.error("rag_llm_provider_failed", error=str(e), exc_info=True)
+        status_code = e.code if 400 <= e.code < 600 else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail=f"LLM provider request failed: {e.message or str(e)}",
+        )
     except Exception as e:
         logger.error("rag_chat_failed", error=str(e), exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error in RAG chat processing: {str(e)}")

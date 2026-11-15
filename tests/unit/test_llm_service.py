@@ -1,7 +1,25 @@
 # tests/unit/test_llm_service.py
 
 from unittest.mock import patch, MagicMock
-from backend.app.services.llm_service import rewrite_query_with_history, generate_answer_with_history_and_citations
+from google.genai import types
+from backend.app.services.llm_service import (
+    generate_answer_with_history_and_citations,
+    get_llm_client,
+    rewrite_query_with_history,
+)
+
+
+@patch("backend.app.services.llm_service._client", None)
+@patch("backend.app.services.llm_service.genai.Client")
+def test_get_llm_client_configures_retries(mock_client):
+    """Test Gemini client retries temporary provider errors."""
+    get_llm_client()
+
+    options = mock_client.call_args.kwargs["http_options"]
+    assert isinstance(options, types.HttpOptions)
+    assert options.timeout == 60_000
+    assert options.retry_options.attempts == 5
+    assert options.retry_options.http_status_codes == [408, 429, 500, 502, 503, 504]
 
 @patch("backend.app.services.llm_service.get_llm_client")
 @patch("backend.app.services.llm_service.load_prompt")
@@ -24,10 +42,11 @@ def test_rewrite_query_with_history(mock_load_prompt, mock_get_llm_client):
 
     # 3. Assert
     assert result == "Standalone Query"  # Ensures .strip() worked
-    fake_client.models.generate_content.assert_called_once_with(
-        model="gemini-3.8-flash",
-        contents="Fake Prompt Data"
-    )
+    fake_client.models.generate_content.assert_called_once()
+    _, kwargs = fake_client.models.generate_content.call_args
+    assert kwargs["model"] == "gemini-3.6-flash"
+    assert kwargs["contents"] == "Fake Prompt Data"
+    assert isinstance(kwargs["config"], types.GenerateContentConfig)
 
 @patch("backend.app.services.llm_service.get_llm_client")
 @patch("backend.app.services.llm_service.load_prompt")
