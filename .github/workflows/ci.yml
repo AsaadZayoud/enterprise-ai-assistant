@@ -13,11 +13,11 @@ jobs:
     steps:
       # 1. Checkout repository code
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # 2. Set up Python environment
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.10'
           cache: 'pip'
@@ -34,6 +34,8 @@ jobs:
       - name: Run Unit Tests
         env:
           GEMINI_API_KEY: "fake-api-key-for-testing"
+          DATABASE_URL: "postgresql+asyncpg://test:test@localhost:5432/test"
+          JWT_SECRET_KEY: "ci-test-only-not-a-real-secret"
         run: |
           if command -v pytest &> /dev/null; then
             pytest
