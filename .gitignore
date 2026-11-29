@@ -3,4 +3,6 @@ chroma_data/
 .env
 __pycache__/
 .DS_Store
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

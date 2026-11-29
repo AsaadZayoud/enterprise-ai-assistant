@@ -10,10 +10,13 @@ from backend.app.core.logging import get_logger
 from backend.app.services.embedding_service import generate_embeddings
 from backend.app.services.reranker_service import rerank_documents
 from backend.app.services.vector_db import add_documents_to_db, search_documents
-from backend.app.services.llm_service import generate_answer_with_history_and_citations, rewrite_query_with_history
+from backend.app.services.llm_service import generate_answer_with_history_and_citations, get_llm_client, rewrite_query_with_history, stream_answer_with_history_and_citations
 from backend.app.services.vector_db import collection, search_documents
 from google import genai
+from google.genai import types
 from langfuse import get_client, observe
+from fastapi.responses import StreamingResponse
+
 
 router = APIRouter(prefix="/rag", tags=["RAG & Search"])
 logger = get_logger(__name__)
@@ -283,3 +286,59 @@ async def chat_with_documents(request: ChatQueryRequest,
     except Exception as e:
         logger.error("rag_chat_failed", error=str(e), exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error in RAG chat processing: {str(e)}")
+
+@router.post("/chat/stream")
+@observe(name="RAG Chat Stream Pipeline")
+async def chat_stream_documents(request: ChatQueryRequest):
+    """
+    RAG Chat Streaming endpoint using async streaming via llm_service.
+    """
+    try:
+        # 1. Input Validation (Guardrails)
+        is_safe, message = GuardrailsService.validate_input_prompt(request.query)
+        if not is_safe:
+            logger.warning("stream_query_blocked_by_guardrails", reason=message)
+            raise HTTPException(status_code=400, detail=message)
+
+        # 2. PII Sanitization & Query Rewriting
+        safe_query = GuardrailsService.mask_pii(request.query)
+        history_dicts = [msg.model_dump() for msg in request.history] if request.history else []
+        standalone_query = rewrite_query_with_history(safe_query, history_dicts)
+
+        # 3. Hybrid Retrieval
+        corpus = get_all_stored_chunks()
+        hybrid_service = HybridRetrievalService(k_rrf=60)
+        hybrid_results = await hybrid_service.search(
+            query=standalone_query,
+            all_documents_corpus=corpus,
+            top_k=request.n_results
+        )
+
+        if not hybrid_results:
+            async def empty_generator():
+                yield "No matching documents were found for the specified search criteria."
+            return StreamingResponse(empty_generator(), media_type="text/plain")
+
+        # 4. Reranking
+        raw_chunks = [
+            {"document": doc.get("text", doc.get("document", "")), "metadata": doc.get("metadata", {})}
+            for doc in hybrid_results
+        ]
+        reranked_chunks = rerank_documents(query=standalone_query, retrieved_chunks=raw_chunks, top_n=3)
+
+        # 5. Delegate async streaming directly to llm_service
+        return StreamingResponse(
+            stream_answer_with_history_and_citations(
+                query=safe_query,
+                retrieved_chunks=reranked_chunks,
+                history=history_dicts,
+            ),
+            media_type="text/plain",
+            headers={"Cache-Control": "no-cache"}
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("rag_chat_stream_failed", error=str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error in RAG streaming chat: {str(e)}")

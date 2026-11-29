@@ -2,9 +2,9 @@
 
 
 import uuid
-from typing import Dict, Any  # تأكد من استيراد Dict و Any هنا
-from fastapi import APIRouter, UploadFile, File, HTTPException , BackgroundTasks
-from backend.app.services.document_service import extract_text_from_file
+from typing import Dict, Any
+from fastapi import APIRouter, UploadFile, File, HTTPException , BackgroundTasks , status
+from backend.app.services.document_service import delete_document_service, extract_text_from_file
 from backend.app.services.text_processor import chunk_text_with_metadata
 from backend.app.services.embedding_service import generate_embeddings
 from backend.app.services.vector_db import add_documents_to_db
@@ -85,3 +85,22 @@ async def get_document_status(document_id: str):
         raise HTTPException(status_code=404, detail="Document ID not found.")
 
     return document_status_store[document_id]
+
+@router.delete("/{document_id}", status_code=status.HTTP_200_OK)
+async def delete_document(document_id: str):
+    """
+    Delete a document and its associated chunks from ChromaDB.
+    """
+    if document_id not in document_status_store:
+        raise HTTPException(status_code=404, detail="Document ID not found.")
+
+    # Here you can add logic to determine the file path if needed
+    # For example, if you store the file path in the status store, you can retrieve it
+    file_path = None  # Replace with actual logic to get the file path if applicable
+
+    result = await delete_document_service(document_id=document_id, file_path=file_path)
+
+    # Remove the document from the status store after deletion
+    del document_status_store[document_id]
+
+    return result
