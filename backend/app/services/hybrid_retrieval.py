@@ -113,7 +113,9 @@ def search_relevant_chunks_safe(
     """
     try:
         # 1. Generate query embedding
-        query_embedding = generate_embeddings([query])[0]
+        query_embedding = generate_embeddings(
+            [query], organization_id=organization_id
+        )[0]
         # 2. Query tenant-scoped ChromaDB collection
         results = search_documents(
             organization_id=organization_id,

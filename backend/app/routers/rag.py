@@ -7,8 +7,8 @@ from google import genai
 from langfuse import get_client, observe
 from pydantic import BaseModel
 
-from backend.app.api.deps import get_current_user
 from backend.app.core.logging import get_logger
+from backend.app.core.security import get_current_user
 from backend.app.models.db_models import User
 from backend.app.services.embedding_service import generate_embeddings
 from backend.app.services.eval_service import evaluate_rag_trace_background
@@ -147,7 +147,9 @@ def embed_texts(
     request: EmbedRequest,
     current_user: User = Depends(get_current_user),
 ):
-    embeddings = generate_embeddings(request.texts)
+    embeddings = generate_embeddings(
+        request.texts, organization_id=current_user.organization_id
+    )
     return {"total_embeddings": len(embeddings), "embeddings": embeddings}
 
 
@@ -157,7 +159,9 @@ def add_to_db(
     request: AddDocsRequest,
     current_user: User = Depends(get_current_user),
 ):
-    embeddings = generate_embeddings(request.texts)
+    embeddings = generate_embeddings(
+        request.texts, organization_id=current_user.organization_id
+    )
     metadatas = [
         {"document_id": str(request.document_id)} if request.document_id else {}
         for _ in request.texts
@@ -199,7 +203,9 @@ async def search_relevant_chunks(
             },
         )
 
-        query_embedding = generate_embeddings([safe_query])[0]
+        query_embedding = generate_embeddings(
+            [safe_query], organization_id=current_user.organization_id
+        )[0]
         results = search_documents(
             organization_id=current_user.organization_id,
             query_embedding=query_embedding,
@@ -230,6 +236,9 @@ async def chat_with_documents(
 ):
     """Tenant-scoped RAG Chat endpoint supporting Metadata Filtering, History, Reranking, Citations, and Guardrails."""
     try:
+        get_client().update_current_trace(
+            metadata={"organization_id": str(current_user.organization_id)}
+        )
         is_safe, message = GuardrailsService.validate_input_prompt(request.query)
         if not is_safe:
             logger.warning("chat_query_blocked_by_guardrails", reason=message)
@@ -248,11 +257,17 @@ async def chat_with_documents(
 
         history_dicts = [msg.model_dump() for msg in request.history] if request.history else []
 
-        standalone_query = rewrite_query_with_history(safe_query, history_dicts)
+        standalone_query = rewrite_query_with_history(
+            safe_query,
+            history_dicts,
+            organization_id=current_user.organization_id,
+        )
         if standalone_query != safe_query:
             logger.info("query_rewritten", standalone_query=standalone_query)
 
-        _ = generate_embeddings([standalone_query])[0]
+        _ = generate_embeddings(
+            [standalone_query], organization_id=current_user.organization_id
+        )[0]
 
         # Tenant-scoped corpus for BM25 + Hybrid Retrieval
         corpus = get_all_stored_chunks(current_user.organization_id)
@@ -310,6 +325,7 @@ async def chat_with_documents(
             query=safe_query,
             retrieved_chunks=reranked_chunks,
             history=history_dicts,
+            organization_id=current_user.organization_id,
         )
 
         logger.info("rag_chat_success")
@@ -357,6 +373,9 @@ async def chat_stream_documents(
 ):
     """Tenant-scoped RAG Chat Streaming endpoint using async streaming via llm_service."""
     try:
+        get_client().update_current_trace(
+            metadata={"organization_id": str(current_user.organization_id)}
+        )
         is_safe, message = GuardrailsService.validate_input_prompt(request.query)
         if not is_safe:
             logger.warning("stream_query_blocked_by_guardrails", reason=message)
@@ -364,7 +383,11 @@ async def chat_stream_documents(
 
         safe_query = GuardrailsService.mask_pii(request.query)
         history_dicts = [msg.model_dump() for msg in request.history] if request.history else []
-        standalone_query = rewrite_query_with_history(safe_query, history_dicts)
+        standalone_query = rewrite_query_with_history(
+            safe_query,
+            history_dicts,
+            organization_id=current_user.organization_id,
+        )
 
         corpus = get_all_stored_chunks(current_user.organization_id)
         if request.filename:
@@ -402,6 +425,7 @@ async def chat_stream_documents(
                 query=safe_query,
                 retrieved_chunks=reranked_chunks,
                 history=history_dicts,
+                organization_id=current_user.organization_id,
             ),
             media_type="text/plain",
             headers={"Cache-Control": "no-cache"},

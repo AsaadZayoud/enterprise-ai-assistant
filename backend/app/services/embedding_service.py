@@ -1,4 +1,6 @@
 # backend/app/services/embedding_service.py
+import uuid
+
 from sentence_transformers import SentenceTransformer
 from langfuse import get_client, observe
 
@@ -16,7 +18,9 @@ def get_model():
     return _model
 
 @observe(name="Generate Embeddings")
-def generate_embeddings(texts: list[str]) -> list[list[float]]:
+def generate_embeddings(
+    texts: list[str], *, organization_id: uuid.UUID
+) -> list[list[float]]:
     """
     Generate vector embeddings for a list of texts using the BGE-M3 model.
     """
@@ -27,6 +31,7 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
     embeddings = model.encode(texts)
     embeddingsList = embeddings.tolist()
     get_client().update_current_span(
-        output={"embeddings_count": len(embeddingsList)}
+        output={"embeddings_count": len(embeddingsList)},
+        metadata={"organization_id": str(organization_id)},
     )
     return embeddingsList

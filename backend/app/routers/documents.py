@@ -75,7 +75,9 @@ async def process_document_background(
                 return
 
             texts_to_embed = [chunk["text"] for chunk in chunks_data]
-            embeddings = generate_embeddings(texts_to_embed)
+            embeddings = generate_embeddings(
+                texts_to_embed, organization_id=organization_id
+            )
 
             chunk_ids = [chunk["chunk_id"] for chunk in chunks_data]
             metadatas: list[dict[str, Any]] = []

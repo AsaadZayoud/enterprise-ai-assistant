@@ -1,12 +1,14 @@
 # tests/unit/test_embedding_service.py
 
 import numpy as np
+import uuid
 from unittest.mock import patch, MagicMock
 from backend.app.services.embedding_service import generate_embeddings
 
 # We mock the 'get_model' function instead of the global variable
 @patch("backend.app.services.embedding_service.get_model")
-def test_generate_embeddings_batch(mock_get_model):
+@patch("backend.app.services.embedding_service.get_client")
+def test_generate_embeddings_batch(mock_get_client, mock_get_model):
     """
     Test that generate_embeddings processes a list of texts quickly using a mocked model.
     """
@@ -27,7 +29,8 @@ def test_generate_embeddings_batch(mock_get_model):
     test_texts = ["What is RAG?", "How does ChromaDB work?"]
 
     # 2. Act
-    result = generate_embeddings(test_texts)
+    organization_id = uuid.uuid4()
+    result = generate_embeddings(test_texts, organization_id=organization_id)
 
     # 3. Assert
     assert isinstance(result, list)
@@ -41,3 +44,7 @@ def test_generate_embeddings_batch(mock_get_model):
     
     # Verify the fake model's encode method was called properly
     fake_model_instance.encode.assert_called_once_with(test_texts)
+    mock_get_client.return_value.update_current_span.assert_called_once_with(
+        output={"embeddings_count": 2},
+        metadata={"organization_id": str(organization_id)},
+    )

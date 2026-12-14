@@ -1,3 +1,5 @@
+import uuid
+
 from dotenv import load_dotenv
 from google import genai
 from backend.app.core.config import settings
@@ -38,10 +40,15 @@ def get_llm_client():
 
 
 @observe(name="Rewrite Query", as_type="generation")
-def rewrite_query_with_history(query: str, history: list[dict]) -> str:
+def rewrite_query_with_history(
+    query: str, history: list[dict], *, organization_id: uuid.UUID
+) -> str:
     """
     Rewrites the latest query as standalone using the chat history.
     """
+    get_client().update_current_generation(
+        metadata={"organization_id": str(organization_id)}
+    )
     if not history:
         return query
 
@@ -71,7 +78,11 @@ def rewrite_query_with_history(query: str, history: list[dict]) -> str:
 
 @observe(name="Generate Answer", as_type="generation")
 def generate_answer_with_history_and_citations(
-    query: str, retrieved_chunks: list[dict], history: list[dict]
+    query: str,
+    retrieved_chunks: list[dict],
+    history: list[dict],
+    *,
+    organization_id: uuid.UUID,
 ) -> str:
     """
     Generate an answer using chat history and retrieved context.
@@ -136,6 +147,7 @@ def generate_answer_with_history_and_citations(
         },
         output=answer,
         usage_details=usage_data,
+        metadata={"organization_id": str(organization_id)},
     )
 
     return answer
@@ -143,7 +155,11 @@ def generate_answer_with_history_and_citations(
 
 @observe(name="Stream Answer", as_type="generation")
 async def stream_answer_with_history_and_citations(
-    query: str, retrieved_chunks: list[dict], history: list[dict]
+    query: str,
+    retrieved_chunks: list[dict],
+    history: list[dict],
+    *,
+    organization_id: uuid.UUID,
 ) -> AsyncGenerator[str, None]:
     """
     Generate an async streaming answer using chat history and retrieved context.
@@ -203,6 +219,7 @@ async def stream_answer_with_history_and_citations(
                 "history_len": len(history),
             },
             output=full_response,
+            metadata={"organization_id": str(organization_id)},
         )
 
     except Exception as e:

@@ -1,5 +1,6 @@
 # tests/unit/test_llm_service.py
 
+import uuid
 from unittest.mock import patch, MagicMock
 from google.genai import types
 from backend.app.services.llm_service import (
@@ -21,9 +22,12 @@ def test_get_llm_client_configures_retries(mock_client):
     assert options.retry_options.attempts == 5
     assert options.retry_options.http_status_codes == [408, 429, 500, 502, 503, 504]
 
+@patch("backend.app.services.llm_service.get_client")
 @patch("backend.app.services.llm_service.get_llm_client")
 @patch("backend.app.services.llm_service.load_prompt")
-def test_rewrite_query_with_history(mock_load_prompt, mock_get_llm_client):
+def test_rewrite_query_with_history(
+    mock_load_prompt, mock_get_llm_client, mock_get_client
+):
     """Test rewriting query logic without calling real Gemini API."""
     # 1. Arrange
     mock_load_prompt.return_value = "Fake Prompt Data"
@@ -38,7 +42,10 @@ def test_rewrite_query_with_history(mock_load_prompt, mock_get_llm_client):
     history = [{"role": "user", "content": "Hello"}]
     
     # 2. Act
-    result = rewrite_query_with_history(query="What next?", history=history)
+    organization_id = uuid.uuid4()
+    result = rewrite_query_with_history(
+        query="What next?", history=history, organization_id=organization_id
+    )
 
     # 3. Assert
     assert result == "Standalone Query"  # Ensures .strip() worked
@@ -47,10 +54,14 @@ def test_rewrite_query_with_history(mock_load_prompt, mock_get_llm_client):
     assert kwargs["model"] == "gemini-3.6-flash"
     assert kwargs["contents"] == "Fake Prompt Data"
     assert isinstance(kwargs["config"], types.GenerateContentConfig)
+    mock_get_client.return_value.update_current_generation.assert_called_once_with(
+        metadata={"organization_id": str(organization_id)}
+    )
 
+@patch("backend.app.services.llm_service.get_client")
 @patch("backend.app.services.llm_service.get_llm_client")
 @patch("backend.app.services.llm_service.load_prompt")
-def test_generate_answer(mock_load_prompt, mock_get_llm_client):
+def test_generate_answer(mock_load_prompt, mock_get_llm_client, mock_get_client):
     """Test generating a final RAG answer using mocked context and LLM."""
     # 1. Arrange
     mock_load_prompt.return_value = "Fake RAG Prompt"
@@ -66,9 +77,21 @@ def test_generate_answer(mock_load_prompt, mock_get_llm_client):
     history = []
 
     # 2. Act
-    result = generate_answer_with_history_and_citations(query="What is FastAPI?", retrieved_chunks=chunks, history=history)
+    organization_id = uuid.uuid4()
+    result = generate_answer_with_history_and_citations(
+        query="What is FastAPI?",
+        retrieved_chunks=chunks,
+        history=history,
+        organization_id=organization_id,
+    )
 
     # 3. Assert
     assert result == "The answer is FastAPI."
     mock_load_prompt.assert_called_once()
     fake_client.models.generate_content.assert_called_once()
+    assert (
+        mock_get_client.return_value.update_current_generation.call_args.kwargs[
+            "metadata"
+        ]
+        == {"organization_id": str(organization_id)}
+    )

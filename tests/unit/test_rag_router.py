@@ -1,13 +1,20 @@
-import pytest
+import uuid
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock, patch, MagicMock
 from google import genai
+from backend.app.core.security import get_current_user
 from backend.app.routers.rag import router
 
 # 1. Setup the FastAPI app and attach the RAG router
 app = FastAPI()
 app.include_router(router)
+ORGANIZATION_ID = uuid.uuid4()
+app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+    organization_id=ORGANIZATION_ID
+)
 
 client = TestClient(app)
 
@@ -32,7 +39,9 @@ def test_embed_texts_success(mock_generate_embeddings):
     data = response.json()
     assert data["total_embeddings"] == 2
     assert len(data["embeddings"]) == 2
-    mock_generate_embeddings.assert_called_once_with(["Hello world", "RAG architecture"])
+    mock_generate_embeddings.assert_called_once_with(
+        ["Hello world", "RAG architecture"], organization_id=ORGANIZATION_ID
+    )
 
 
 # ------------------------------------------------------------------
@@ -66,6 +75,7 @@ def test_search_relevant_chunks_success(mock_generate_embeddings, mock_search_do
     assert data["query"] == "What is vector database?"
     assert len(data["results"]["documents"][0]) == 2
     mock_search_documents.assert_called_once_with(
+        organization_id=ORGANIZATION_ID,
         query_embedding=[0.1, 0.2, 0.3], 
         n_results=2
     )
@@ -129,6 +139,7 @@ def test_chat_with_documents_success(
     assert data["sources"][0]["content"] == "Doc content A"
 
     mock_hybrid_service.return_value.search.assert_awaited_once_with(
+        organization_id=ORGANIZATION_ID,
         query="What is Enterprise RAG architecture?",
         all_documents_corpus=corpus,
         top_k=5,
