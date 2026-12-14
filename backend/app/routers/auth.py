@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,45 @@ from backend.app.services.auth_service import (
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 logger = get_logger(__name__)
+
+
+async def _authenticate_user(
+    email: str,
+    password: str,
+    db: AsyncSession,
+) -> User:
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalar_one_or_none()
+
+    if not user or not verify_password(password, user.hashed_password):
+        logger.warning("login_failed", email=email)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive.",
+        )
+
+    return user
+
+
+def _create_token_response(user: User) -> TokenResponse:
+    access_token = create_access_token(
+        user_id=user.id,
+        organization_id=user.organization_id,
+        role=user.role,
+    )
+    return TokenResponse(
+        access_token=access_token,
+        user_id=user.id,
+        organization_id=user.organization_id,
+        role=user.role,
+    )
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -91,37 +131,26 @@ async def login_user(
     """
     Authenticate an existing user with email and password and return a JWT token.
     """
-    result = await db.execute(select(User).where(User.email == request.email))
-    user = result.scalar_one_or_none()
-
-    if not user or not verify_password(request.password, user.hashed_password):
-        logger.warning("login_failed", email=request.email)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is inactive.",
-        )
-
-    access_token = create_access_token(
-        user_id=user.id,
-        organization_id=user.organization_id,
-        role=user.role,
-    )
+    user = await _authenticate_user(request.email, request.password, db)
 
     logger.info("user_logged_in", user_id=str(user.id), organization_id=str(user.organization_id))
+    return _create_token_response(user)
 
-    return TokenResponse(
-        access_token=access_token,
-        user_id=user.id,
-        organization_id=user.organization_id,
-        role=user.role,
+
+@router.post("/token", response_model=TokenResponse)
+async def login_for_oauth2(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: AsyncSession = Depends(get_db),
+):
+    """Authenticate Swagger's OAuth2 password flow and return a bearer token."""
+    user = await _authenticate_user(form_data.username, form_data.password, db)
+
+    logger.info(
+        "user_logged_in",
+        user_id=str(user.id),
+        organization_id=str(user.organization_id),
     )
+    return _create_token_response(user)
 
 
 @router.get("/me", response_model=UserProfileResponse)
