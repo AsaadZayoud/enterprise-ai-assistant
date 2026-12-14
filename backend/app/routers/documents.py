@@ -1,106 +1,221 @@
-# backend/app/routers/documents.py
-
-
 import uuid
-from typing import Dict, Any
-from fastapi import APIRouter, UploadFile, File, HTTPException , BackgroundTasks , status
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.database import AsyncSessionLocal, get_db
+from backend.app.core.security import get_current_user
+from backend.app.models.db_models import Document, User
 from backend.app.services.document_service import delete_document_service, extract_text_from_file
-from backend.app.services.text_processor import chunk_text_with_metadata
 from backend.app.services.embedding_service import generate_embeddings
-from backend.app.services.vector_db import add_documents_to_db
+from backend.app.services.text_processor import chunk_text_with_metadata
+from backend.app.services.vector_db import add_documents_to_db, delete_document_from_db
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
-document_status_store: Dict[str, Dict[str, Any]] = {}  # In-memory store for document processing status
+class DocumentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
-def process_document_background(document_id:str, content: bytes, filename: str):
-    """
-    Background task to process the uploaded document: extract text, chunk, embed, and store in DB.
-    """
+    id: uuid.UUID
+    filename: str
+    content_type: str | None
+    file_size: int | None
+    chunk_count: int
+    status: str
+    organization_id: uuid.UUID
+    uploaded_by: uuid.UUID | None
+    created_at: datetime
 
-    try:
-        document_status_store[document_id] = {"status": "Processing", "filename": filename}
 
-        # 1. Extract the full text
-        text = extract_text_from_file(content, filename)
+class DocumentUploadAcceptedResponse(BaseModel):
+    document_id: uuid.UUID
+    status: str
+    filename: str
+    message: str
 
-        # 2. Chunk the text and add metadata
-        chunks_data = chunk_text_with_metadata(text=text, filename=filename, chunk_size=500 , overlap=50)
 
-        if not chunks_data:
-            document_status_store[document_id] = {"status": "Failed", "error": "No text chunks generated."}
+async def process_document_background(
+    document_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    content: bytes,
+    filename: str,
+) -> None:
+    """Extract text, chunk, embed, and index document chunks in the tenant's ChromaDB collection."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Document).where(
+                Document.id == document_id,
+                Document.organization_id == organization_id,
+            )
+        )
+        doc = result.scalar_one_or_none()
+        if not doc:
             return
-        
-        # Extract only the text strings from the chunks to send to the embedding model
-        texts_to_embed = [chunk["text"] for chunk in chunks_data]
 
-        # 3. Generate embeddings using BGE-M3
-        embeddings = generate_embeddings(texts_to_embed)
+        doc.status = "processing"
+        await db.commit()
 
-        # 4. Store in ChromaDB
-        chunk_ids = [chunk["chunk_id"] for chunk in chunks_data]
-        metadatas = [chunk["metadata"] for chunk in chunks_data]
+        try:
+            text = extract_text_from_file(content, filename)
+            chunks_data = chunk_text_with_metadata(
+                text=text,
+                filename=filename,
+                chunk_size=500,
+                overlap=50,
+            )
 
-        add_documents_to_db(ids=chunk_ids, embeddings=embeddings, documents=texts_to_embed, metadatas=metadatas)
+            if not chunks_data:
+                doc.status = "failed"
+                await db.commit()
+                return
 
-        document_status_store[document_id] = {"status": "Completed", "filename": filename,"chunks_count": len(chunks_data)}
-    except Exception as e:
-        document_status_store[document_id] = {"status": "Failed", "filename": filename}
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+            texts_to_embed = [chunk["text"] for chunk in chunks_data]
+            embeddings = generate_embeddings(texts_to_embed)
 
-@router.post("/upload")
+            chunk_ids = [chunk["chunk_id"] for chunk in chunks_data]
+            metadatas: list[dict[str, Any]] = []
+            for chunk in chunks_data:
+                meta = dict(chunk.get("metadata") or {})
+                meta["document_id"] = str(document_id)
+                meta["organization_id"] = str(organization_id)
+                metadatas.append(meta)
+
+            add_documents_to_db(
+                organization_id=organization_id,
+                ids=chunk_ids,
+                embeddings=embeddings,
+                documents=texts_to_embed,
+                metadatas=metadatas,
+            )
+
+            doc.chunk_count = len(chunks_data)
+            doc.status = "ready"
+            await db.commit()
+
+        except Exception:
+            doc.status = "failed"
+            await db.commit()
+
+
+@router.post(
+    "/upload",
+    response_model=DocumentUploadAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def upload_document(
-    backgroundTasks : BackgroundTasks,
-    file: UploadFile = File(...)):
-    """
-    Upload a document, extract text, chunk it, generate embeddings, and store in Vector DB.
-    """
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentUploadAcceptedResponse:
+    """Upload a document for the current user's organization and index in background."""
+    if not file.filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Filename is required.")
+
     if not file.filename.lower().endswith((".pdf", ".txt")):
-        raise HTTPException(status_code=400, detail="Only PDF and TXT files are supported.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PDF and TXT files are supported.",
+        )
 
-    document_id = str(uuid.uuid4())  # Generate a unique ID for the document
     content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
 
-    document_status_store[document_id] = {"status": "pending", "filename": file.filename}
-    
-    backgroundTasks.add_task(
+    new_doc = Document(
+        filename=file.filename,
+        content_type=file.content_type,
+        file_size=len(content),
+        chunk_count=0,
+        status="pending",
+        organization_id=current_user.organization_id,
+        uploaded_by=current_user.id,
+    )
+    db.add(new_doc)
+    await db.commit()
+    await db.refresh(new_doc)
+
+    background_tasks.add_task(
         process_document_background,
-        document_id=document_id,
+        document_id=new_doc.id,
+        organization_id=current_user.organization_id,
         content=content,
-        filename=file.filename
+        filename=file.filename,
     )
 
-    return {"document_id": document_id, "status": "pending", "filename": file.filename,
-           "message": "Document upload accepted. Processing started in the background."
-            }
+    return DocumentUploadAcceptedResponse(
+        document_id=new_doc.id,
+        status=new_doc.status,
+        filename=new_doc.filename,
+        message="Document upload accepted. Processing started in the background.",
+    )
 
 
-@router.get("/{document_id}/status")
-async def get_document_status(document_id: str):
-    """
-    Check the processing status of an uploaded document (Polling endpoint).
-    """
-    if document_id not in document_status_store:
-        raise HTTPException(status_code=404, detail="Document ID not found.")
 
-    return document_status_store[document_id]
+@router.get("/", response_model=list[DocumentResponse])
+async def list_documents(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[DocumentResponse]:
+    """List all documents belonging to the current user's organization."""
+    result = await db.execute(
+        select(Document)
+        .where(Document.organization_id == current_user.organization_id)
+        .order_by(Document.created_at.desc())
+    )
+    docs = result.scalars().all()
+    return [DocumentResponse.model_validate(doc) for doc in docs]
+
+
+@router.get("/{document_id}/status", response_model=DocumentResponse)
+async def get_document_status(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentResponse:
+    """Get processing status and metadata for a document in the current user's organization."""
+    result = await db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.organization_id == current_user.organization_id,
+        )
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+    return DocumentResponse.model_validate(doc)
+
 
 @router.delete("/{document_id}", status_code=status.HTTP_200_OK)
-async def delete_document(document_id: str):
-    """
-    Delete a document and its associated chunks from ChromaDB.
-    """
-    if document_id not in document_status_store:
-        raise HTTPException(status_code=404, detail="Document ID not found.")
+async def delete_document(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Delete a document from ChromaDB, disk (if present), and PostgreSQL within the user's organization."""
+    result = await db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.organization_id == current_user.organization_id,
+        )
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
-    # Here you can add logic to determine the file path if needed
-    # For example, if you store the file path in the status store, you can retrieve it
-    file_path = None  # Replace with actual logic to get the file path if applicable
+    await delete_document_service(
+        document_id=str(doc.id),
+        organization_id=current_user.organization_id,
+        file_path=None,
+    )
 
-    result = await delete_document_service(document_id=document_id, file_path=file_path)
+    await db.delete(doc)
+    await db.commit()
 
-    # Remove the document from the status store after deletion
-    del document_status_store[document_id]
-
-    return result
+    return {"detail": "Document deleted successfully.", "document_id": str(document_id)}

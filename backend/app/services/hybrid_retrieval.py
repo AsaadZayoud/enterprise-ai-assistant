@@ -1,6 +1,9 @@
-from typing import List, Dict, Any
-from backend.app.services.embedding_service import generate_embeddings
+import uuid
+from typing import Any, Dict, List
+
 from rank_bm25 import BM25Okapi
+
+from backend.app.services.embedding_service import generate_embeddings
 from backend.app.services.vector_db import search_documents
 
 
@@ -26,7 +29,7 @@ class HybridRetrievalService:
             doc_id = doc.get("id") or doc.get("chunk_id")
             if not doc_id:
                 continue
-            document_map[doc_id] = doc
+            document_map[doc_id] = dict(doc)
             rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + (
                 1.0 / (self.k_rrf + rank)
             )
@@ -36,7 +39,8 @@ class HybridRetrievalService:
             doc_id = doc.get("id") or doc.get("chunk_id")
             if not doc_id:
                 continue
-            document_map[doc_id] = doc
+            if doc_id not in document_map:
+                document_map[doc_id] = dict(doc)
             rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + (
                 1.0 / (self.k_rrf + rank)
             )
@@ -46,7 +50,7 @@ class HybridRetrievalService:
             rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True
         )
 
-        final_results = []
+        final_results: List[Dict[str, Any]] = []
         for doc_id in sorted_docs[:top_k]:
             doc = document_map[doc_id]
             doc["rrf_score"] = rrf_scores[doc_id]
@@ -56,18 +60,23 @@ class HybridRetrievalService:
 
     async def search(
         self,
+        organization_id: uuid.UUID,
         query: str,
         all_documents_corpus: List[Dict[str, Any]],
         top_k: int = 5,
     ) -> List[Dict[str, Any]]:
         """
-        Perform hybrid search with Vector Search (Dense) and BM25 (Sparse).
+        Perform tenant-scoped hybrid search with Vector Search (Dense) and BM25 (Sparse).
         """
-        # A) Dense Retrieval (Vector Search via ChromaDB)
-        vector_results = search_relevant_chunks_safe(query, top_k * 2)
+        # A) Dense Retrieval (Vector Search via tenant-scoped ChromaDB)
+        vector_results = search_relevant_chunks_safe(
+            organization_id=organization_id,
+            query=query,
+            top_k=top_k * 2,
+        )
 
-        # B) Sparse Retrieval (BM25 Keyword Search)
-        keyword_results = []
+        # B) Sparse Retrieval (BM25 Keyword Search over tenant corpus)
+        keyword_results: List[Dict[str, Any]] = []
         if all_documents_corpus:
             tokenized_corpus = [
                 doc["text"].lower().split(" ") for doc in all_documents_corpus
@@ -94,19 +103,25 @@ class HybridRetrievalService:
         return hybrid_results
 
 
-def search_relevant_chunks_safe(query: str, top_k: int = 5):
+def search_relevant_chunks_safe(
+    organization_id: uuid.UUID,
+    query: str,
+    top_k: int = 5,
+) -> List[Dict[str, Any]]:
     """
-    Helper function to safely call vector DB search.
+    Helper function to safely call tenant-scoped vector DB search.
     """
     try:
         # 1. Generate query embedding
         query_embedding = generate_embeddings([query])[0]
-        # 2. Query ChromaDB
+        # 2. Query tenant-scoped ChromaDB collection
         results = search_documents(
-            query_embedding=query_embedding, n_results=top_k
+            organization_id=organization_id,
+            query_embedding=query_embedding,
+            n_results=top_k,
         )
 
-        formatted_results = []
+        formatted_results: List[Dict[str, Any]] = []
         if results.get("documents") and results["documents"][0]:
             for doc, meta, doc_id in zip(
                 results["documents"][0],

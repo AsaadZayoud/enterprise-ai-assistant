@@ -1,9 +1,8 @@
-# backend/app/services/document_service.py
-
 import io
 import os
+import uuid
 from pypdf import PdfReader
-from backend.app.services.vector_db import collection
+from backend.app.services.vector_db import delete_document_from_db
 
 
 def extract_text_from_file(file_bytes: bytes, filename: str) -> str:
@@ -36,22 +35,23 @@ def extract_text_from_file(file_bytes: bytes, filename: str) -> str:
         raise ValueError(f"Unsupported file format for: {filename}")
 
 
-async def delete_document_service(document_id: str, file_path: str = None):
-    """
-    Safely deletes a document and all its associated chunks from ChromaDB
-    and removes the physical file from disk if it exists.
-    """
+async def delete_document_service(
+    document_id: str,
+    organization_id: uuid.UUID,
+    file_path: str | None = None,
+) -> dict[str, str]:
+    """Safely deletes a document's chunks from the tenant's ChromaDB collection and removes disk file if present."""
     try:
-        # 1. Clean up associated chunks from ChromaDB using metadata filtering
-        # ChromaDB allows filtering deletions by metadata
-        collection.delete(where={"document_id": document_id})
+        delete_document_from_db(
+            organization_id=organization_id,
+            document_id=uuid.UUID(document_id),
+        )
     except Exception as e:
         print(
             f"⚠️ Warning: Failed to delete chunks from ChromaDB for "
-            f"document {document_id}: {e}"
+            f"document {document_id} in org {organization_id}: {e}"
         )
 
-    # 2. Remove the physical file from disk if a valid file path is provided
     if file_path and os.path.exists(file_path):
         try:
             os.remove(file_path)
