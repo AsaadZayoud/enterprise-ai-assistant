@@ -1,6 +1,6 @@
 import os
 import uuid
-from typing import Any
+from typing import Any, Optional
 import chromadb
 from backend.app.core.config import settings
 
@@ -22,7 +22,7 @@ def add_documents_to_db(
     ids: list[str],
     embeddings: list[list[float]],
     documents: list[str],
-    metadatas: list[dict[str, Any]] | None = None,
+    metadatas: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     """Add documents, their embeddings, and tenant metadata to the organization's collection."""
     if not ids:
@@ -51,7 +51,7 @@ def search_documents(
     organization_id: uuid.UUID,
     query_embedding: list[float],
     n_results: int = 10,
-    where_filter: dict[str, Any] | None = None,
+    where_filter: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Search only within the given organization's ChromaDB collection."""
     collection = get_org_collection(organization_id)

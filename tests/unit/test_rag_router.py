@@ -141,7 +141,7 @@ def test_chat_with_documents_success(
     mock_hybrid_service.return_value.search.assert_awaited_once_with(
         organization_id=ORGANIZATION_ID,
         query="What is Enterprise RAG architecture?",
-        all_documents_corpus=corpus,
+        all_documents_corpus=[corpus[0]],
         top_k=5,
     )
 

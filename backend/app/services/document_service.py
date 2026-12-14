@@ -1,6 +1,8 @@
 import io
 import os
 import uuid
+from typing import Optional
+
 from pypdf import PdfReader
 from backend.app.services.vector_db import delete_document_from_db
 
@@ -38,7 +40,7 @@ def extract_text_from_file(file_bytes: bytes, filename: str) -> str:
 async def delete_document_service(
     document_id: str,
     organization_id: uuid.UUID,
-    file_path: str | None = None,
+    file_path: Optional[str] = None,
 ) -> dict[str, str]:
     """Safely deletes a document's chunks from the tenant's ChromaDB collection and removes disk file if present."""
     try:

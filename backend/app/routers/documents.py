@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict
@@ -23,12 +23,12 @@ class DocumentResponse(BaseModel):
 
     id: uuid.UUID
     filename: str
-    content_type: str | None
-    file_size: int | None
+    content_type: Optional[str]
+    file_size: Optional[int]
     chunk_count: int
     status: str
     organization_id: uuid.UUID
-    uploaded_by: uuid.UUID | None
+    uploaded_by: Optional[uuid.UUID]
     created_at: datetime
 
 

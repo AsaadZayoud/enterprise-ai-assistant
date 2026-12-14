@@ -194,9 +194,8 @@ async def search_relevant_chunks(
 
         safe_query = GuardrailsService.mask_pii(request.query)
 
-        get_client().update_current_trace(
+        get_client().update_current_span(
             input=safe_query,
-            tags=["rag", "search"],
             metadata={
                 "n_results": request.n_results,
                 "organization_id": str(current_user.organization_id),
@@ -236,7 +235,7 @@ async def chat_with_documents(
 ):
     """Tenant-scoped RAG Chat endpoint supporting Metadata Filtering, History, Reranking, Citations, and Guardrails."""
     try:
-        get_client().update_current_trace(
+        get_client().update_current_span(
             metadata={"organization_id": str(current_user.organization_id)}
         )
         is_safe, message = GuardrailsService.validate_input_prompt(request.query)
@@ -373,7 +372,7 @@ async def chat_stream_documents(
 ):
     """Tenant-scoped RAG Chat Streaming endpoint using async streaming via llm_service."""
     try:
-        get_client().update_current_trace(
+        get_client().update_current_span(
             metadata={"organization_id": str(current_user.organization_id)}
         )
         is_safe, message = GuardrailsService.validate_input_prompt(request.query)
