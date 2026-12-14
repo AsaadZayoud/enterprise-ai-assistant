@@ -1,6 +1,9 @@
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI
 from langfuse import get_client
 
@@ -11,8 +14,6 @@ from backend.app.middleware.logging_middleware import structlog_middleware
 from backend.app.models import db_models  # noqa: F401 - Register ORM models with Base.metadata
 from backend.app.routers import auth, documents, rag
 
-load_dotenv()
-
 # 1. Initialize structured logging configuration
 setup_logging()
 logger = get_logger(__name__)
@@ -21,7 +22,11 @@ logger = get_logger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 🟢 Startup
-    logger.info("application_startup", project_name=settings.PROJECT_NAME, debug=settings.DEBUG)
+    logger.info(
+        "application_startup",
+        project_name=settings.PROJECT_NAME,
+        debug=settings.DEBUG,
+    )
     langfuse_client = get_client()
 
     # Initialize PostgreSQL tables (use Alembic migrations for production schema changes)
@@ -51,7 +56,7 @@ async def lifespan(app: FastAPI):
     logger.info("application_shutdown")
 
 
-# 3. Initialize FastAPI App with Lifespan
+# 2. Initialize FastAPI App with Lifespan
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
@@ -59,10 +64,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 4. Register Middleware
+# 3. Register Middleware
 app.middleware("http")(structlog_middleware)
 
-# 5. Include API Routers
+# 4. Include API Routers
 app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(rag.router)
