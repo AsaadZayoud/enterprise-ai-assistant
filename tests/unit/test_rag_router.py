@@ -143,6 +143,8 @@ def test_chat_with_documents_success(
         query="What is Enterprise RAG architecture?",
         all_documents_corpus=[corpus[0]],
         top_k=5,
+        filename="arch.pdf",
+        category="tech",
     )
 
 

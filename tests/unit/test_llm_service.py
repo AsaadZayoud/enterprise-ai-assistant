@@ -1,12 +1,14 @@
 # tests/unit/test_llm_service.py
 
 import uuid
-from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch, MagicMock
 from google.genai import types
 from backend.app.services.llm_service import (
     generate_answer_with_history_and_citations,
     get_llm_client,
     rewrite_query_with_history,
+    stream_answer_with_history_and_citations,
 )
 
 
@@ -95,3 +97,41 @@ def test_generate_answer(mock_load_prompt, mock_get_llm_client, mock_get_client)
         ]
         == {"organization_id": str(organization_id)}
     )
+
+
+@patch("backend.app.services.llm_service.get_client")
+@patch("backend.app.services.llm_service.get_llm_client")
+@patch("backend.app.services.llm_service.load_prompt")
+async def test_stream_answer(
+    mock_load_prompt, mock_get_llm_client, mock_get_client
+):
+    mock_load_prompt.return_value = "Streaming prompt"
+
+    async def stream_chunks():
+        yield SimpleNamespace(text="Hello ")
+        yield SimpleNamespace(text="world")
+
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content_stream = AsyncMock(
+        return_value=stream_chunks()
+    )
+    mock_get_llm_client.return_value = fake_client
+
+    chunks = [
+        {
+            "document": "Streaming context",
+            "metadata": {"filename": "stream.pdf", "chunk_index": 0},
+        }
+    ]
+    organization_id = uuid.uuid4()
+    output = []
+    async for piece in stream_answer_with_history_and_citations(
+        query="Stream an answer",
+        retrieved_chunks=chunks,
+        history=[],
+        organization_id=organization_id,
+    ):
+        output.append(piece)
+
+    assert "".join(output) == "Hello world"
+    mock_get_client.return_value.update_current_generation.assert_called_once()

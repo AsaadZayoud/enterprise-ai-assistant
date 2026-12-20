@@ -1,8 +1,12 @@
 # tests/unit/test_document_service.py
 
 import pytest
+import uuid
 from unittest.mock import patch, MagicMock
-from backend.app.services.document_service import extract_text_from_file
+from backend.app.services.document_service import (
+    delete_document_service,
+    extract_text_from_file,
+)
 
 
 def test_extract_text_from_txt():
@@ -55,3 +59,21 @@ def test_extract_text_from_pdf(mock_pdf_reader):
     # 3. Assert: Verify the mocked text was combined correctly
     assert "This is page one." in result
     assert "This is page two." in result
+
+
+@pytest.mark.asyncio
+@patch("backend.app.services.document_service.os.path.exists")
+@patch("backend.app.services.document_service.os.remove")
+@patch("backend.app.services.document_service.delete_document_from_db")
+async def test_delete_document_service(mock_delete, mock_remove, mock_exists):
+    mock_exists.return_value = True
+
+    result = await delete_document_service(
+        document_id=str(uuid.uuid4()),
+        organization_id=uuid.uuid4(),
+        file_path="/tmp/report.pdf",
+    )
+
+    assert result["status"] == "success"
+    mock_delete.assert_called_once()
+    mock_remove.assert_called_once_with("/tmp/report.pdf")

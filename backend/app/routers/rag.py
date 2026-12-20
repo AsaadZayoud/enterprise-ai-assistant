@@ -287,6 +287,8 @@ async def chat_with_documents(
             query=standalone_query,
             all_documents_corpus=corpus,
             top_k=request.n_results,
+            filename=request.filename,
+            category=request.category,
         )
 
         trace_id = get_client().get_current_trace_id()
@@ -406,6 +408,8 @@ async def chat_stream_documents(
             query=standalone_query,
             all_documents_corpus=corpus,
             top_k=request.n_results,
+            filename=request.filename,
+            category=request.category,
         )
 
         if not hybrid_results:

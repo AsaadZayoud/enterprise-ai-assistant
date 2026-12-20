@@ -1,52 +1,42 @@
-# backend/app/services/reranker_service.py
+from unittest.mock import MagicMock, patch
 
-from flashrank import Ranker, RerankRequest
-
-# 1. Define ranker as None initially
-_ranker = None
-
-def get_ranker():
-    """
-    Lazy loading: Only load the model when this function is called.
-    """
-    global _ranker
-    if _ranker is None:
-        _ranker = Ranker()
-    return _ranker
+from backend.app.services.reranker_service import rerank_documents
 
 
-def rerank_documents(query: str, retrieved_chunks: list[dict], top_n: int = 3) -> list[dict]:
-    """
-    Reranks retrieved document chunks using a Cross-Encoder model and returns top_n results.
-    """
-    if not retrieved_chunks:
-        return []
+def test_rerank_documents_empty():
+    assert rerank_documents("query", []) == []
 
-    # Format data for FlashRank input
-    passages = []
-    for idx, item in enumerate(retrieved_chunks):
-        passages.append({
-            "id": idx,
-            "text": item["document"],
-            "metadata": item["metadata"]
-        })
 
-    # Prepare rerank request
-    rerank_request = RerankRequest(query=query, passages=passages)
+@patch("backend.app.services.reranker_service.get_ranker")
+def test_rerank_documents(mock_get_ranker):
+    ranker = MagicMock()
+    ranker.rerank.return_value = [
+        {
+            "text": "second passage",
+            "metadata": {"filename": "second.pdf"},
+            "score": 0.91,
+        },
+        {
+            "text": "first passage",
+            "metadata": {"filename": "first.pdf"},
+            "score": 0.75,
+        },
+    ]
+    mock_get_ranker.return_value = ranker
 
-    # 2. Get the model safely inside the function
-    ranker = get_ranker()
+    result = rerank_documents(
+        "query",
+        [
+            {"document": "first passage", "metadata": {"filename": "first.pdf"}},
+            {"document": "second passage", "metadata": {"filename": "second.pdf"}},
+        ],
+        top_n=1,
+    )
 
-    # Perform reranking
-    scores = ranker.rerank(rerank_request)
-
-    # Reconstruct top_n ranked items
-    reranked_results = []
-    for score_item in scores[:top_n]:
-        reranked_results.append({
-            "document": score_item["text"],
-            "metadata": score_item["metadata"],
-            "rerank_score": score_item["score"]
-        })
-
-    return reranked_results
+    assert result == [
+        {
+            "document": "second passage",
+            "metadata": {"filename": "second.pdf"},
+            "rerank_score": 0.91,
+        }
+    ]

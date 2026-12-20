@@ -1,5 +1,5 @@
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from rank_bm25 import BM25Okapi
 
@@ -64,6 +64,8 @@ class HybridRetrievalService:
         query: str,
         all_documents_corpus: List[Dict[str, Any]],
         top_k: int = 5,
+        filename: Optional[str] = None,
+        category: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Perform tenant-scoped hybrid search with Vector Search (Dense) and BM25 (Sparse).
@@ -73,6 +75,8 @@ class HybridRetrievalService:
             organization_id=organization_id,
             query=query,
             top_k=top_k * 2,
+            filename=filename,
+            category=category,
         )
 
         # B) Sparse Retrieval (BM25 Keyword Search over tenant corpus)
@@ -107,6 +111,8 @@ def search_relevant_chunks_safe(
     organization_id: uuid.UUID,
     query: str,
     top_k: int = 5,
+    filename: Optional[str] = None,
+    category: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Helper function to safely call tenant-scoped vector DB search.
@@ -117,10 +123,17 @@ def search_relevant_chunks_safe(
             [query], organization_id=organization_id
         )[0]
         # 2. Query tenant-scoped ChromaDB collection
+        where_filter: dict[str, Any] = {}
+        if filename:
+            where_filter["filename"] = filename
+        if category:
+            where_filter["category"] = category
+
         results = search_documents(
             organization_id=organization_id,
             query_embedding=query_embedding,
             n_results=top_k,
+            where_filter=where_filter or None,
         )
 
         formatted_results: List[Dict[str, Any]] = []

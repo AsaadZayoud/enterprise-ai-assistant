@@ -57,3 +57,33 @@ def test_oauth2_token_endpoint_accepts_form_credentials(monkeypatch):
     mock_verify_password.assert_called_once_with(
         "valid-password", user.hashed_password
     )
+
+
+def test_login_returns_tenant_token(monkeypatch):
+    user = SimpleNamespace(
+        id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        hashed_password="hashed",
+        is_active=True,
+        role="admin",
+    )
+    db = SimpleNamespace(
+        execute=AsyncMock(
+            return_value=SimpleNamespace(scalar_one_or_none=lambda: user)
+        )
+    )
+    monkeypatch.setattr(auth, "verify_password", lambda *_: True)
+    monkeypatch.setattr(auth, "create_access_token", lambda **_: "login-token")
+
+    app = FastAPI()
+    app.include_router(auth.router)
+    app.dependency_overrides[get_db] = lambda: db
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/auth/login",
+            json={"email": "admin@example.com", "password": "valid-password"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["access_token"] == "login-token"

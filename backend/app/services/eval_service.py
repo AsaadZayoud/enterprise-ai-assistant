@@ -86,7 +86,7 @@ answer: str
             )
         )
 
-        eval_results = RAGEvalResult = response.parsed
+        eval_results = response.parsed
         langfuse_client = get_client()
 
         # 1. Log Context Relevance Score
